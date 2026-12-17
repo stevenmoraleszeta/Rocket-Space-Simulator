@@ -3,7 +3,6 @@ import assert from 'node:assert/strict'
 import {
   CAPTURE_KM,
   EARTH_RADIUS_KM,
-  HOHMANN_POWER,
   MOON_DISTANCE_KM,
   MOON_TRAFFIC,
   PARKING_ALTITUDE_KM,
@@ -51,21 +50,33 @@ test('too little power falls short of the Moon', () => {
   const date = new Date(Date.UTC(2026, 10, 20, 12))
   const result = simulateTransfer({
     siteAngle: siteSpaceAngle(KENNEDY, date),
-    aim: { offset: 0, power: 0 },
+    // Straight out from the base. Power 0 never climbs to the Moon.
+    aim: { offset: -Math.PI / 2, power: 0 },
     moonTable: createMoonTable(date),
   })
   assert.equal(result.outcome.type, TRANSFER_OUTCOMES.SHORT)
 })
 
+test('aiming along Earth\'s spin swings around the planet', () => {
+  const date = new Date(Date.UTC(2026, 10, 20, 12))
+  const result = simulateTransfer({
+    siteAngle: siteSpaceAngle(KENNEDY, date),
+    aim: { offset: 0, power: 0 },
+    moonTable: createMoonTable(date),
+  })
+  assert.equal(result.outcome.type, TRANSFER_OUTCOMES.LOOP)
+})
+
 test('some hour of the day reaches the Moon from Kennedy', () => {
   const start = Date.UTC(2026, 10, 20, 0)
   let arrived = null
+  // The burn points out from the base, the same cone the player drags.
   for (let hour = 0; hour < 48 && !arrived; hour += 1) {
     const date = new Date(start + hour * 3_600_000)
     const table = createMoonTable(date)
     const siteAngle = siteSpaceAngle(KENNEDY, date)
-    for (let offset = -40; offset <= 40 && !arrived; offset += 5) {
-      for (let power = HOHMANN_POWER - 0.1; power <= HOHMANN_POWER + 0.2 && !arrived; power += 0.01) {
+    for (let offset = -110; offset <= -60 && !arrived; offset += 5) {
+      for (let power = 0.32; power <= 0.7 && !arrived; power += 0.02) {
         const result = simulateTransfer({ siteAngle, aim: { offset: offset * DEG, power }, moonTable: table })
         if (result.outcome.type === TRANSFER_OUTCOMES.ARRIVED) arrived = result
       }
@@ -101,13 +112,23 @@ test('a full Moon gives the best map light and a new Moon the worst', async () =
 
 test('the way home from lunar orbit dips into the air at a safe height', async () => {
   const { simulateReturn, arrivalSense, findGoodAim, siteSpaceAngle } = await import('./moonTransfer.js')
-  const date = new Date('2026-11-27T00:00:00Z')
-  const moonTable = createMoonTable(date)
-  const siteAngle = siteSpaceAngle({ longitudeDeg: -80.6 }, date)
-  const good = findGoodAim({ siteAngle, moonTable, launchDate: date })
-  assert.ok(good)
-  const out = simulateTransfer({ siteAngle, aim: good.aim, moonTable })
-  const home = simulateReturn({ moonTable, arrivalT: out.outcome.t, sense: arrivalSense(out.samples, moonTable) })
+  const start = new Date('2026-11-27T00:00:00Z')
+  let picked = null
+  for (let hour = 0; hour < 24 && !picked; hour += 1) {
+    const date = new Date(start.getTime() + hour * 3_600_000)
+    const moonTable = createMoonTable(date)
+    const siteAngle = siteSpaceAngle({ longitudeDeg: -80.6 }, date)
+    const good = findGoodAim({ siteAngle, moonTable, launchDate: date })
+    if (good) picked = { moonTable, siteAngle, aim: good.aim }
+  }
+  assert.ok(picked, 'no hour that day had a path to the Moon')
+  const out = simulateTransfer({ siteAngle: picked.siteAngle, aim: picked.aim, moonTable: picked.moonTable })
+  assert.equal(out.outcome.type, TRANSFER_OUTCOMES.ARRIVED)
+  const home = simulateReturn({
+    moonTable: picked.moonTable,
+    arrivalT: out.outcome.t,
+    sense: arrivalSense(out.samples, picked.moonTable),
+  })
   assert.ok(home)
   assert.ok(home.entered)
   assert.ok(home.perigeeAltitudeKm > 0 && home.perigeeAltitudeKm < 100, String(home.perigeeAltitudeKm))
